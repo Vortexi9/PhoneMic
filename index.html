@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>PhoneMic Lite</title>
+<link rel="manifest" href="manifest.webmanifest">
+<style>
+:root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#edf2f7}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:min(620px,100%);background:#151f31;border:1px solid #29364d;border-radius:20px;padding:24px;box-shadow:0 16px 50px #0006}
+h1{margin:0 0 6px;font-size:28px}p{color:#b9c5d6;line-height:1.5}
+.tabs{display:flex;gap:8px;margin:22px 0}.tabs button{flex:1}
+button,input{font:inherit;border-radius:10px;padding:12px;border:1px solid #3a4b66}
+button{background:#263852;color:white;cursor:pointer;font-weight:650}button.primary{background:#2563eb;border-color:#2563eb}button:disabled{opacity:.5;cursor:not-allowed}
+input{width:100%;background:#0c1524;color:white;margin:8px 0 14px}
+.panel{background:#0e1828;border:1px solid #2a3a52;border-radius:14px;padding:18px;margin-top:12px}
+.hidden{display:none}.label{font-size:13px;color:#9fb0c7;text-transform:uppercase;letter-spacing:.08em}
+.code{font-size:30px;font-weight:750;letter-spacing:.08em;overflow-wrap:anywhere;margin:8px 0}
+.status{padding:10px 12px;border-radius:10px;background:#1e3048;color:#c8d7eb;margin:12px 0}
+.status.ok{background:#123b2d;color:#b9f6d5}.status.err{background:#482326;color:#ffd0d0}
+.meter{height:12px;background:#29364d;border-radius:20px;overflow:hidden;margin:10px 0 16px}.bar{height:100%;width:0;background:#22c55e;transition:width .08s}
+small{color:#91a2bb;line-height:1.5;display:block;margin-top:14px}
+</style>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+</head>
+<body>
+<main>
+<h1>PhoneMic Lite</h1>
+<p>Use your Android phone as a wireless audio source for your Windows PC. Both devices must have internet access and use this same page.</p>
+<div class="tabs">
+<button id="pcTab" class="primary">Windows PC receiver</button>
+<button id="phoneTab">Android phone sender</button>
+</div>
+<section id="pcPanel" class="panel">
+<div class="label">Your PC connection code</div>
+<div id="pcCode" class="code">Not connected</div>
+<button id="copyCode">Copy code</button>
+<div id="pcStatus" class="status">Press “Start receiver” and keep this page open.</div>
+<button id="startPc" class="primary">Start receiver</button>
+<button id="enableAudio" disabled>Enable audio playback</button>
+<audio id="remoteAudio" autoplay playsinline></audio>
+</section>
+<section id="phonePanel" class="panel hidden">
+<div class="label">Enter the code shown on your PC</div>
+<input id="targetCode" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Paste PC code here">
+<button id="startPhone" class="primary">Connect microphone</button>
+<div id="phoneStatus" class="status">Allow microphone access when your browser asks.</div>
+<div class="label">Microphone level</div>
+<div class="meter"><div id="meterBar" class="bar"></div></div>
+<button id="stopPhone" disabled>Stop microphone</button>
+</section>
+<small>Privacy: audio is sent live between devices using WebRTC and is not recorded by this page. Connection setup uses PeerJS's public signaling service. Use a trusted network. This page requires HTTPS for microphone access.</small>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+let peer=null, call=null, localStream=null, audioCtx=null, analyser=null, meterTimer=null;
+function status(id,msg,kind=""){const el=$(id);el.textContent=msg;el.className="status "+kind;}
+function show(which){$("pcPanel").classList.toggle("hidden",which!=="pc");$("phonePanel").classList.toggle("hidden",which!=="phone");$("pcTab").classList.toggle("primary",which==="pc");$("phoneTab").classList.toggle("primary",which==="phone");}
+$("pcTab").onclick=()=>show("pc");$("phoneTab").onclick=()=>show("phone");
+$("startPc").onclick=()=>{
+ if(peer)peer.destroy();
+ $("pcCode").textContent="Connecting…";status("pcStatus","Contacting the connection service…");
+ peer=new Peer();
+ peer.on("open",id=>{$("pcCode").textContent=id;status("pcStatus","Ready. Enter this code on your phone.","ok");$("startPc").disabled=true;});
+ peer.on("call",incoming=>{
+   call=incoming;
+   call.answer();
+   call.on("stream",stream=>{
+     $("remoteAudio").srcObject=stream;
+     $("enableAudio").disabled=false;
+     status("pcStatus","Phone connected. Click “Enable audio playback” if you cannot hear it.","ok");
+   });
+   call.on("close",()=>status("pcStatus","Phone disconnected."));
+   call.on("error",e=>status("pcStatus","Call error: "+e.message,"err"));
+ });
+ peer.on("error",e=>{status("pcStatus","Connection error: "+e.type+". Check internet access and try again.","err");$("pcCode").textContent="Unavailable";$("startPc").disabled=false;});
+};
+$("enableAudio").onclick=async()=>{try{await $("remoteAudio").play();status("pcStatus","Audio playback enabled.","ok");}catch(e){status("pcStatus","Could not start playback: "+e.message,"err");}};
+$("copyCode").onclick=async()=>{const code=$("pcCode").textContent;if(code&&code!=="Not connected"&&code!=="Connecting…"){try{await navigator.clipboard.writeText(code);status("pcStatus","Code copied. Enter it on your phone.","ok");}catch(e){status("pcStatus","Select and copy the code manually.");}}};
+function stopPhone(){
+ if(call){call.close();call=null;}
+ if(localStream){localStream.getTracks().forEach(t=>t.stop());localStream=null;}
+ if(meterTimer)cancelAnimationFrame(meterTimer);
+ if(audioCtx){audioCtx.close();audioCtx=null;}
+ $("meterBar").style.width="0%";$("stopPhone").disabled=true;$("startPhone").disabled=false;
+ status("phoneStatus","Microphone stopped.");
+}
+$("startPhone").onclick=async()=>{
+ const target=$("targetCode").value.trim();
+ if(!target){status("phoneStatus","Enter the code shown on your PC.","err");return;}
+ $("startPhone").disabled=true;
+ try{
+   if(!navigator.mediaDevices?.getUserMedia)throw new Error("Microphone access requires HTTPS and a supported browser.");
+   localStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true,autoGainControl:true},video:false});
+   audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+   const source=audioCtx.createMediaStreamSource(localStream);analyser=audioCtx.createAnalyser();analyser.fftSize=256;source.connect(analyser);
+   const data=new Uint8Array(analyser.frequencyBinCount);
+   const tick=()=>{if(!analyser)return;analyser.getByteTimeDomainData(data);let sum=0;for(const v of data){const x=(v-128)/128;sum+=x*x;}const rms=Math.sqrt(sum/data.length);$("meterBar").style.width=Math.min(100,Math.round(rms*240))+"%";meterTimer=requestAnimationFrame(tick);};tick();
+   if(!peer)peer=new Peer();
+   peer.on("open",()=>{call=peer.call(target,localStream);if(!call)throw new Error("Could not start call. Check the PC code.");call.on("stream",()=>{});call.on("close",()=>status("phoneStatus","Connection closed."));call.on("error",e=>status("phoneStatus","Call error: "+e.message,"err"));status("phoneStatus","Microphone is live. Speak normally.","ok");$("stopPhone").disabled=false;});
+   peer.on("error",e=>{status("phoneStatus","Connection error: "+e.type+". Check the code and internet.","err");stopPhone();});
+ }catch(e){status("phoneStatus",e.message,"err");stopPhone();}
+};
+$("stopPhone").onclick=stopPhone;
+window.addEventListener("beforeunload",()=>{stopPhone();if(peer)peer.destroy();});
+</script>
+</body>
+</html>
